@@ -10,6 +10,7 @@ import {
   ModelRegistry,
   type ModelSelector,
 } from "../model/registry.js";
+import { PermissionManager } from "../permissions/index.js";
 
 export interface RuntimeTask {
   id: string;
@@ -30,6 +31,7 @@ export interface TinyCodeRuntimeOptions {
   modelRegistry: ModelRegistry;
   systemPrompt: string;
   tools?: AgentTool[];
+  permissions?: PermissionManager;
 }
 
 class AsyncEventQueue<T> {
@@ -74,11 +76,13 @@ export class TinyCodeRuntime {
   private readonly modelRegistry: ModelRegistry;
   private readonly systemPrompt: string;
   private readonly tools: AgentTool[];
+  private readonly permissions: PermissionManager;
 
   constructor(options: TinyCodeRuntimeOptions) {
     this.modelRegistry = options.modelRegistry;
     this.systemPrompt = options.systemPrompt;
     this.tools = options.tools ?? [];
+    this.permissions = options.permissions ?? new PermissionManager();
   }
 
   async *run(
@@ -118,6 +122,18 @@ export class TinyCodeRuntime {
         systemPrompt: this.systemPrompt,
         model,
         tools: this.tools,
+      },
+      beforeToolCall: async ({ toolCall, args }) => {
+        const parameters = isRecord(args) ? args : {};
+        const decision = await this.permissions.check(toolCall.name, parameters);
+        if (decision.action === "allow") {
+          return undefined;
+        }
+        return {
+          block: true,
+          reason: decision.reason,
+          terminate: decision.action === "deny",
+        };
       },
     });
 
@@ -259,4 +275,8 @@ function toolResultText(result: unknown): string | undefined {
     })
     .map((block) => block.text)
     .join("");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
