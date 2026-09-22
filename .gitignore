@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+.tinycode/
+.env
+.env.*
+!.env.example
+
