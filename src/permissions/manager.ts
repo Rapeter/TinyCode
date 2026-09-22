@@ -8,20 +8,45 @@ export interface PermissionDecision {
   classification?: ShellClassification;
 }
 
-export interface PermissionManagerOptions {
-  mode?: "auto" | "ask" | "deny";
+export interface PermissionRequest {
+  toolName: string;
+  args: Record<string, unknown>;
+  reason: string;
 }
 
-const readOnlyTools = new Set(["read", "grep", "find", "ls"]);
+export type PermissionMode = "auto" | "ask" | "deny";
+
+export interface PermissionManagerOptions {
+  mode?: PermissionMode;
+  approval?: (request: PermissionRequest) => Promise<boolean> | boolean;
+}
+
+const readOnlyTools = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "load_skill",
+  "spawn_agent",
+  "list_agents",
+  "wait_agent",
+  "close_agent",
+]);
 
 export class PermissionManager {
-  private readonly mode: "auto" | "ask" | "deny";
+  private readonly mode: PermissionMode;
+  private readonly approval: PermissionManagerOptions["approval"];
 
   constructor(options: PermissionManagerOptions = {}) {
     this.mode = options.mode ?? "auto";
+    this.approval = options.approval;
   }
 
-  async check(toolName: string, args: Record<string, unknown>): Promise<PermissionDecision> {
+  async check(
+    toolName: string,
+    args: Record<string, unknown>,
+    onAsk?: (request: PermissionRequest) => Promise<void> | void,
+  ): Promise<PermissionDecision> {
     if (this.mode === "deny") {
       return { action: "deny", reason: "Permission mode is deny" };
     }
@@ -30,6 +55,7 @@ export class PermissionManager {
       return { action: "allow", reason: `${toolName} is read-only` };
     }
 
+    let decision: PermissionDecision;
     if (toolName === "bash") {
       const command = typeof args.command === "string" ? args.command : "";
       const classification = classifyCommand(command);
@@ -39,14 +65,21 @@ export class PermissionManager {
       if (classification.risk === "safe") {
         return { action: "allow", reason: classification.reason, classification };
       }
-      return { action: "ask", reason: classification.reason, classification };
+      decision = { action: "ask", reason: classification.reason, classification };
+    } else if (toolName === "write" || toolName === "edit") {
+      decision = { action: "ask", reason: `${toolName} changes workspace files` };
+    } else {
+      decision = { action: "ask", reason: `Unknown tool '${toolName}' requires confirmation` };
     }
 
-    if (toolName === "write" || toolName === "edit") {
-      return { action: "ask", reason: `${toolName} changes workspace files` };
+    const request = { toolName, args, reason: decision.reason };
+    await onAsk?.(request);
+    if (this.approval === undefined) {
+      return decision;
     }
-
-    return { action: "ask", reason: `Unknown tool '${toolName}' requires confirmation` };
+    const approved = await this.approval(request);
+    return approved
+      ? { ...decision, action: "allow", reason: `${decision.reason}; approved` }
+      : { ...decision, action: "deny", reason: `${decision.reason}; rejected` };
   }
 }
-

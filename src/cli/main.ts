@@ -1,8 +1,11 @@
 import { pathToFileURL } from "node:url";
 
 import { formatHelp, parseArgs } from "./args.js";
+import { selectModel } from "../config.js";
 import { ModelRegistry } from "../model/registry.js";
-import { TinyCodeRuntime, type RuntimeTask } from "../runtime/runtime.js";
+import { bootstrapHarness } from "../runtime/bootstrap.js";
+import type { RuntimeTask } from "../runtime/runtime.js";
+import { RuntimeEventRenderer } from "../tui/index.js";
 
 const VERSION = "0.1.0";
 
@@ -13,6 +16,8 @@ export interface CliIo {
 
 export interface CliDependencies {
   modelRegistry?: ModelRegistry;
+  projectRoot?: string;
+  userRoot?: string;
 }
 
 export async function runCli(
@@ -38,26 +43,35 @@ export async function runCli(
       return 1;
     }
 
-    const modelRegistry = dependencies.modelRegistry ?? new ModelRegistry();
-    if (options.mock) {
-      modelRegistry.enableMock();
-    }
-
-    const runtime = new TinyCodeRuntime({
-      modelRegistry,
-      systemPrompt: "You are TinyCode, a careful coding agent.",
-    });
+    const projectRoot = dependencies.projectRoot ?? process.cwd();
+    const bootstrapOptions = {
+      projectRoot,
+      mock: options.mock,
+      modelRegistry: dependencies.modelRegistry ?? new ModelRegistry(),
+      ...(dependencies.userRoot === undefined ? {} : { userRoot: dependencies.userRoot }),
+    };
+    const harness = await bootstrapHarness(bootstrapOptions);
+    const configuredModel = selectModel(
+      options.model,
+      options.mock ? undefined : process.env.TINYCODE_MODEL,
+      options.mock ? undefined : harness.config.model,
+      options.mock,
+    );
     const task: RuntimeTask = {
       id: `cli-${Date.now()}`,
       input: options.prompt,
     };
-    if (options.model !== undefined) {
-      task.model = options.model;
+    if (configuredModel !== undefined) {
+      task.model = configuredModel;
     }
 
-    for await (const event of runtime.run(task)) {
+    const renderer = new RuntimeEventRenderer({ streamAssistant: false });
+    for await (const event of harness.runtime.run(task)) {
+      const rendered = renderer.render(event);
+      if (rendered.length > 0) {
+        io.stdout(rendered);
+      }
       if (event.type === "run_completed") {
-        io.stdout(event.output);
         return 0;
       }
       if (event.type === "run_failed") {

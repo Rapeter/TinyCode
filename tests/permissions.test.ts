@@ -35,5 +35,17 @@ describe("shell permission policy", () => {
       action: "deny",
     });
   });
-});
 
+  it("can resolve an ask through an approval callback", async () => {
+    const asked: string[] = [];
+    const manager = new PermissionManager({
+      approval: (request) => {
+        asked.push(request.toolName);
+        return true;
+      },
+    });
+
+    await expect(manager.check("write", { path: "README.md" })).resolves.toMatchObject({ action: "allow" });
+    expect(asked).toEqual(["write"]);
+  });
+});

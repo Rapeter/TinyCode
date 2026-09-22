@@ -7,15 +7,17 @@ import type { AssistantMessageEvent } from "@earendil-works/pi-ai";
 
 import {
   ModelNotConfiguredError,
-  ModelRegistry,
-  type ModelSelector,
 } from "../model/registry.js";
+import type { ModelRegistry, ModelSelector } from "../model/registry.js";
 import { PermissionManager } from "../permissions/index.js";
+import { ContextManager } from "../context/index.js";
+import type { JsonlSessionStore, RestoredSession } from "../session/index.js";
 
 export interface RuntimeTask {
   id: string;
   input: string;
   model?: ModelSelector;
+  sessionId?: string;
 }
 
 export type RuntimeEvent =
@@ -23,6 +25,7 @@ export type RuntimeEvent =
   | { type: "assistant_delta"; runId: string; delta: string; timestamp: number }
   | { type: "tool_started"; runId: string; toolCallId: string; toolName: string; timestamp: number }
   | { type: "tool_completed"; runId: string; toolCallId: string; toolName: string; status: "success" | "error"; result?: string; timestamp: number }
+  | { type: "permission_requested"; runId: string; toolCallId: string; toolName: string; reason: string; timestamp: number }
   | { type: "run_completed"; runId: string; status: "complete" | "partial"; output: string; timestamp: number }
   | { type: "run_failed"; runId: string; error: { code: string; message: string }; timestamp: number }
   | { type: "run_cancelled"; runId: string; timestamp: number };
@@ -32,6 +35,8 @@ export interface TinyCodeRuntimeOptions {
   systemPrompt: string;
   tools?: AgentTool[];
   permissions?: PermissionManager;
+  contextManager?: ContextManager;
+  sessionStore?: JsonlSessionStore;
 }
 
 class AsyncEventQueue<T> {
@@ -77,12 +82,16 @@ export class TinyCodeRuntime {
   private readonly systemPrompt: string;
   private readonly tools: AgentTool[];
   private readonly permissions: PermissionManager;
+  private readonly contextManager: ContextManager;
+  private readonly sessionStore: JsonlSessionStore | undefined;
 
   constructor(options: TinyCodeRuntimeOptions) {
     this.modelRegistry = options.modelRegistry;
     this.systemPrompt = options.systemPrompt;
     this.tools = options.tools ?? [];
     this.permissions = options.permissions ?? new PermissionManager();
+    this.contextManager = options.contextManager ?? new ContextManager({ maxTokens: 12_000 });
+    this.sessionStore = options.sessionStore;
   }
 
   async *run(
@@ -94,6 +103,22 @@ export class TinyCodeRuntime {
 
     if (signal.aborted) {
       yield { type: "run_cancelled", runId: task.id, timestamp: Date.now() };
+      return;
+    }
+
+    let restoredSession: RestoredSession | undefined;
+    try {
+      restoredSession = await this.prepareSession(task);
+    } catch (error) {
+      yield {
+        type: "run_failed",
+        runId: task.id,
+        error: {
+          code: "runtime_error",
+          message: error instanceof Error ? error.message : String(error),
+        },
+        timestamp: Date.now(),
+      };
       return;
     }
 
@@ -119,13 +144,22 @@ export class TinyCodeRuntime {
     const agent = new Agent({
       streamFn: this.modelRegistry.streamFn,
       initialState: {
-        systemPrompt: this.systemPrompt,
+        systemPrompt: this.systemPromptWithHistory(restoredSession),
         model,
         tools: this.tools,
       },
       beforeToolCall: async ({ toolCall, args }) => {
         const parameters = isRecord(args) ? args : {};
-        const decision = await this.permissions.check(toolCall.name, parameters);
+        const decision = await this.permissions.check(toolCall.name, parameters, (request) => {
+          queue.push({
+            type: "permission_requested",
+            runId: task.id,
+            toolCallId: toolCall.id,
+            toolName: request.toolName,
+            reason: request.reason,
+            timestamp: Date.now(),
+          });
+        });
         if (decision.action === "allow") {
           return undefined;
         }
@@ -144,6 +178,17 @@ export class TinyCodeRuntime {
 
       if (event.type === "agent_end") {
         terminal = true;
+        const assistantError = lastAssistantError(event.messages);
+        if (assistantError !== undefined) {
+          queue.push({
+            type: "run_failed",
+            runId: task.id,
+            error: { code: "provider_error", message: assistantError },
+            timestamp: Date.now(),
+          });
+          queue.close();
+          return;
+        }
         queue.push({
           type: "run_completed",
           runId: task.id,
@@ -195,6 +240,7 @@ export class TinyCodeRuntime {
         if (event === null) {
           break;
         }
+        await this.persistEvent(event, task.sessionId ?? task.id);
         yield event;
       }
     } finally {
@@ -204,6 +250,50 @@ export class TinyCodeRuntime {
         agent.abort();
       }
       await promptPromise;
+    }
+  }
+
+  private async prepareSession(task: RuntimeTask): Promise<RestoredSession | undefined> {
+    if (this.sessionStore === undefined) {
+      return undefined;
+    }
+    const sessionId = task.sessionId ?? task.id;
+    let restored: RestoredSession | undefined;
+    try {
+      restored = await this.sessionStore.load(sessionId);
+    } catch (error) {
+      if (!isNotFoundError(error)) {
+        throw error;
+      }
+      await this.sessionStore.create(sessionId, task.input);
+    }
+    await this.sessionStore.appendMessage(sessionId, "user", task.input);
+    return restored;
+  }
+
+  private systemPromptWithHistory(restored: RestoredSession | undefined): string {
+    if (restored === undefined || restored.messages.length === 0) {
+      return this.systemPrompt;
+    }
+    const snapshot = this.contextManager.fit(restored.messages.map((message) => ({
+      role: message.role,
+      content: message.content,
+    })));
+    const transcript = snapshot.messages
+      .map((message) => `${message.role}: ${message.content}`)
+      .join("\n");
+    return `${this.systemPrompt}\n\nRecovered session context:\n${transcript}`;
+  }
+
+  private async persistEvent(event: RuntimeEvent, sessionId: string): Promise<void> {
+    if (this.sessionStore === undefined) {
+      return;
+    }
+    if (event.type === "tool_completed") {
+      const result = event.result === undefined ? `${event.toolName}: ${event.status}` : `${event.toolName}: ${event.result}`;
+      await this.sessionStore.appendMessage(sessionId, "tool", result);
+    } else if (event.type === "run_completed" && event.output.length > 0) {
+      await this.sessionStore.appendMessage(sessionId, "assistant", event.output);
     }
   }
 }
@@ -260,6 +350,16 @@ function lastAssistantText(messages: AgentMessage[]): string {
   return "";
 }
 
+function lastAssistantError(messages: AgentMessage[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role === "assistant" && message.stopReason === "error") {
+      return message.errorMessage ?? "The model provider returned an error";
+    }
+  }
+  return undefined;
+}
+
 function toolResultText(result: unknown): string | undefined {
   if (typeof result !== "object" || result === null || !("content" in result)) {
     return undefined;
@@ -279,4 +379,8 @@ function toolResultText(result: unknown): string | undefined {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNotFoundError(value: unknown): boolean {
+  return isRecord(value) && value.code === "ENOENT";
 }

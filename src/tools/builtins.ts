@@ -1,12 +1,13 @@
 import { exec as execCallback } from "node:child_process";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { dirname, basename, join } from "node:path";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { dirname, basename } from "node:path";
 import { promisify } from "node:util";
 
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Type, type Static } from "@earendil-works/pi-ai";
 
-import { collectFiles, WorkspaceGuard } from "./workspace.js";
+import { collectFiles } from "./workspace.js";
+import type { WorkspaceGuard } from "./workspace.js";
 
 const exec = promisify(execCallback);
 const MAX_READ_BYTES = 5 * 1024 * 1024;
@@ -160,7 +161,7 @@ export function createBashTool(guard: WorkspaceGuard): AgentTool<typeof BashPara
           .slice(0, MAX_TOOL_OUTPUT);
         return textResult(output, { cwd: guard.relativePath(cwd), timeoutMs: timeout });
       } catch (error) {
-        throw new Error(error instanceof Error ? error.message : String(error));
+        throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
       }
     },
   };
@@ -258,4 +259,3 @@ function wildcardMatches(pattern: string, value: string): boolean {
   const regex = new RegExp(`^${escaped.replaceAll("*", ".*").replaceAll("?", ".")}$`, "i");
   return regex.test(value);
 }
-

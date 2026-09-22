@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   createInitialState,
   runCore,
-  type AgentState,
   type Decision,
   type ModelPort,
   type Observation,
@@ -162,4 +161,3 @@ describe("pure Agent Core", () => {
     ]);
   });
 });
-

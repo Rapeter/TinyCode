@@ -70,9 +70,10 @@ describe("built-in tools", () => {
     const root = await mkdtemp(join(tmpdir(), "tinycode-tools-"));
     temporaryDirectories.push(root);
     const registry = new ToolRegistry(root);
+    const nodeExecutable = process.execPath.includes(" ") ? `"${process.execPath}"` : process.execPath;
 
     const result = await registry.get("bash").execute("bash-1", {
-      command: `${process.execPath} -e "process.stdout.write('ok')"`,
+      command: `${nodeExecutable} -e "process.stdout.write('ok')"`,
     });
 
     expect(resultText(result)).toContain("ok");
