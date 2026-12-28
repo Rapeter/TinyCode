@@ -1,0 +1,42 @@
+name: Micro-Slice (20-40 min)
+description: 拆解一个 20-40 分钟可闭环、自带单测验证的原子改动
+labels: ["micro-slice"]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 目标模块
+      options:
+        - src/core
+        - src/runtime
+        - src/mcp
+        - src/permissions
+        - src/session
+        - src/context
+        - src/skills
+        - src/subagents
+        - src/tools
+        - .github/workflows
+    validations:
+      required: true
+  - type: input
+    id: goal
+    attributes:
+      label: 单一改动目标（对应 1 条 Conventional Commit）
+      placeholder: "例如：fix(session): report skipped corrupt JSONL line count on load"
+    validations:
+      required: true
+  - type: textarea
+    id: test_plan
+    attributes:
+      label: 验收测试（必须落到 tests/*.test.ts 或 CI 检查）
+      placeholder: "列出 1-2 个新增断言及运行命令，如 npm test -- tests/session.test.ts"
+    validations:
+      required: true
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: 明确不做（防止范围膨胀超时）
+      placeholder: "不顺手重构相邻模块，不改动公共 CLI 参数签名"
+    validations:
+      required: false
