@@ -73,6 +73,13 @@ export class JsonlSessionStore {
   async load(sessionId: string): Promise<RestoredSession> {
     const text = await readFile(this.filePath(sessionId), "utf8");
     const lines = text.split(/\r?\n/);
+    let lastNonEmptyIndex = -1;
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      if ((lines[index] ?? "").trim() !== "") {
+        lastNonEmptyIndex = index;
+        break;
+      }
+    }
     const records: SessionRecord[] = [];
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
@@ -82,9 +89,9 @@ export class JsonlSessionStore {
       try {
         records.push(parseRecord(JSON.parse(line) as unknown));
       } catch (error) {
-        if (index === lines.length - 1) {
-          // A process can die while appending the final line. Earlier lines
-          // remain authoritative and can still be replayed.
+        if (index === lastNonEmptyIndex) {
+          // A process can die while appending the final line (with or without
+          // a trailing newline). Earlier lines remain authoritative.
           break;
         }
         throw new Error(`Invalid JSONL record at line ${index + 1}`, { cause: error });
