@@ -16,8 +16,8 @@ export function classifyCommand(command: string): ShellClassification {
     };
   }
 
-  if (/(^|\s)(rm|rmdir|del|erase|format|mkfs|shutdown|reboot)(\s|$)/i.test(normalized)
-    || /git\s+clean\s+-[a-z]*f|git\s+reset\s+--hard/i.test(normalized)) {
+  if (/(?:^|[\s;&|(`])(rm|rmdir|del|erase|format|mkfs|shutdown|reboot)(?:[\s;&|)]|$)/i.test(normalized)
+    || /(?:^|[\s;&|(`])git\s+(?:clean\s+-[a-z]*f|reset\s+--hard)/i.test(normalized)) {
     return {
       risk: "destructive",
       hardDeny: false,
@@ -25,7 +25,7 @@ export function classifyCommand(command: string): ShellClassification {
     };
   }
 
-  if (/[>|]|(^|\s)(mkdir|md|touch|cp|copy|mv|move|ren|rename|npm\s+(install|uninstall|update)|pnpm\s+(add|remove)|yarn\s+(add|remove))(\s|$)/i.test(normalized)) {
+  if (/[>|]|(?:^|[\s;&|(`])(mkdir|md|touch|cp|copy|mv|move|ren|rename|npm\s+(?:install|uninstall|update)|pnpm\s+(?:add|remove)|yarn\s+(?:add|remove))(?:[\s;&|)]|$)/i.test(normalized)) {
     return {
       risk: "write",
       hardDeny: false,
@@ -41,9 +41,9 @@ export function classifyCommand(command: string): ShellClassification {
 }
 
 function isCatastrophic(command: string): boolean {
-  return /rm\s+-[a-z]*r[a-z]*f[a-z]*\s+\/$/i.test(command)
-    || /(?:del|rmdir)\s+.*(?:[A-Za-z]:\\|\\\\\?\\|\/)$/.test(command)
-    || /format\s+[A-Za-z]:/i.test(command)
-    || /mkfs(?:\.|\s)/i.test(command);
+  return /(?:^|[\s;&|(`])rm\s+(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|(?:-r|--recursive)\s+(?:-f|--force)|(?:-f|--force)\s+(?:-r|--recursive))(?:\s+--no-preserve-root)?\s+\/(?:\*|\s|$|[;&|)])/i.test(command)
+    || /(?:^|[\s;&|(`])(?:del|rmdir)\s+.*(?:[A-Za-z]:\\|\\\\\?\\|\/)(?:\*|\s|$|[;&|)])/i.test(command)
+    || /(?:^|[\s;&|(`])format\s+[A-Za-z]:/i.test(command)
+    || /(?:^|[\s;&|(`])mkfs(?:\.|\s)/i.test(command);
 }
 
