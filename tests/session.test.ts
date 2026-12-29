@@ -25,6 +25,7 @@ describe("JsonlSessionStore", () => {
     const restored = await store.load(session.sessionId);
 
     expect(restored.header).toEqual(session);
+    expect(restored.skippedTrailingCorruptLines).toBe(0);
     expect(restored.messages.map((message) => message.content)).toEqual([
       "Inspect the project",
       "I will inspect it.",
@@ -43,5 +44,33 @@ describe("JsonlSessionStore", () => {
 
     expect(restored.messages).toHaveLength(1);
     expect(restored.messages[0]?.content).toBe("Recover me");
+    expect(restored.skippedTrailingCorruptLines).toBe(1);
+  });
+
+  it("recovers a truncated final JSONL record even when followed by a trailing newline", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "tinycode-session-"));
+    temporaryDirectories.push(directory);
+    const store = new JsonlSessionStore(directory);
+    const session = await store.create("session-c", "Recover with newline");
+    await store.appendMessage(session.sessionId, "user", "Recover with newline");
+    await appendFile(store.filePath(session.sessionId), "{\"type\":\"message\",\"content\":\n", "utf8");
+
+    const restored = await store.load(session.sessionId);
+
+    expect(restored.messages).toHaveLength(1);
+    expect(restored.messages[0]?.content).toBe("Recover with newline");
+    expect(restored.skippedTrailingCorruptLines).toBe(1);
+  });
+
+  it("throws on corrupted mid-file records and rejects unsafe session ids", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "tinycode-session-"));
+    temporaryDirectories.push(directory);
+    const store = new JsonlSessionStore(directory);
+    const session = await store.create("session-d", "Mid-file corruption");
+    await appendFile(store.filePath(session.sessionId), "{corrupt-middle-line}\n", "utf8");
+    await store.appendMessage(session.sessionId, "user", "After corruption");
+
+    await expect(store.load(session.sessionId)).rejects.toThrow("Invalid JSONL record at line 2");
+    expect(() => store.filePath("../escape")).toThrow("Unsafe session id");
   });
 });
