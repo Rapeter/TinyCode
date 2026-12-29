@@ -26,6 +26,7 @@ export interface RestoredSession {
   header: SessionHeader;
   records: SessionRecord[];
   messages: SessionMessageRecord[];
+  skippedTrailingCorruptLines: number;
 }
 
 /** Append-only JSONL persistence for one TinyCode session per file. */
@@ -81,6 +82,7 @@ export class JsonlSessionStore {
       }
     }
     const records: SessionRecord[] = [];
+    let skippedTrailingCorruptLines = 0;
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       if (line === undefined || line.trim() === "") {
@@ -92,6 +94,7 @@ export class JsonlSessionStore {
         if (index === lastNonEmptyIndex) {
           // A process can die while appending the final line (with or without
           // a trailing newline). Earlier lines remain authoritative.
+          skippedTrailingCorruptLines += 1;
           break;
         }
         throw new Error(`Invalid JSONL record at line ${index + 1}`, { cause: error });
@@ -105,7 +108,7 @@ export class JsonlSessionStore {
       throw new Error(`Session header mismatch: expected ${sessionId}`);
     }
     const messages = records.filter((record): record is SessionMessageRecord => record.type === "message");
-    return { header, records, messages };
+    return { header, records, messages, skippedTrailingCorruptLines };
   }
 }
 
