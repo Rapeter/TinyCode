@@ -22,6 +22,48 @@ describe("shell permission policy", () => {
     expect(result.hardDeny).toBe(true);
   });
 
+  it("classifies separator-chained and subshell commands without surrounding spaces", () => {
+    expect(classifyCommand("git status;rm -rf build")).toMatchObject({
+      risk: "destructive",
+      hardDeny: false,
+    });
+    expect(classifyCommand("git status&&rm -rf build")).toMatchObject({
+      risk: "destructive",
+      hardDeny: false,
+    });
+    expect(classifyCommand("echo $(rm -rf build)")).toMatchObject({
+      risk: "destructive",
+      hardDeny: false,
+    });
+    expect(classifyCommand("git status;mkdir tmp")).toMatchObject({
+      risk: "write",
+      hardDeny: false,
+    });
+    expect(classifyCommand("echo normal")).toMatchObject({
+      risk: "safe",
+      hardDeny: false,
+    });
+  });
+
+  it("hard-denies root wildcard, flag-reordered, and chained catastrophic deletes without over-blocking subpaths", () => {
+    expect(classifyCommand("rm -rf /*")).toMatchObject({
+      risk: "destructive",
+      hardDeny: true,
+    });
+    expect(classifyCommand("rm -fr --no-preserve-root /")).toMatchObject({
+      risk: "destructive",
+      hardDeny: true,
+    });
+    expect(classifyCommand("echo ok && rm -rf /")).toMatchObject({
+      risk: "destructive",
+      hardDeny: true,
+    });
+    expect(classifyCommand("rm -rf /tmp/build")).toMatchObject({
+      risk: "destructive",
+      hardDeny: false,
+    });
+  });
+
   it("maps tool and shell policy into allow, ask, or deny", async () => {
     const manager = new PermissionManager();
 
