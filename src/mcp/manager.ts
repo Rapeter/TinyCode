@@ -92,20 +92,40 @@ export class McpManager {
   }
 
   private async connectOne(config: McpServerConfig): Promise<McpServerStatus> {
+    const timeoutMs = config.startupTimeoutMs ?? this.startupTimeoutMs;
+    let connection: McpConnection | undefined;
+    let connectTimedOut = false;
     try {
-      const connection = await withTimeout(
-        this.connector.connect(config),
-        config.startupTimeoutMs ?? this.startupTimeoutMs,
-        `MCP server '${config.name}' startup timed out`,
+      const connectPromise = this.connector.connect(config);
+      void connectPromise.then(
+        (lateConnection) => {
+          if (connectTimedOut) {
+            void lateConnection.close().catch(() => undefined);
+          }
+        },
+        () => undefined,
       );
+      try {
+        connection = await withTimeout(
+          connectPromise,
+          timeoutMs,
+          `MCP server '${config.name}' startup timed out`,
+        );
+      } catch (error) {
+        connectTimedOut = true;
+        throw error;
+      }
       const tools = await withTimeout(
         connection.listTools(),
-        config.startupTimeoutMs ?? this.startupTimeoutMs,
+        timeoutMs,
         `MCP server '${config.name}' tool discovery timed out`,
       );
       this.active.set(config.name, { config, connection, tools });
       return { name: config.name, status: "connected", toolCount: tools.length };
     } catch (error) {
+      if (connection !== undefined) {
+        await connection.close().catch(() => undefined);
+      }
       return {
         name: config.name,
         status: "failed",
