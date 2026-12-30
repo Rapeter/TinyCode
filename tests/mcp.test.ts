@@ -64,4 +64,83 @@ describe("McpManager", () => {
       expect(statuses[0].error).toContain("timed out");
     }
   });
+
+  it("closes connections when tool discovery fails and when a timed-out connect resolves late", async () => {
+    let failedDiscoveryClosed = false;
+    let lateConnectClosed = false;
+    let resolveLateConnect: ((conn: McpConnection) => void) | undefined;
+
+    const connector: McpConnector = {
+      connect: async (config) => {
+        if (config.name === "bad-discovery") {
+          return {
+            listTools: async () => {
+              throw new Error("listTools crashed");
+            },
+            callTool: async () => ({ content: [] }),
+            close: async () => {
+              failedDiscoveryClosed = true;
+            },
+          };
+        }
+        if (config.name === "late") {
+          return new Promise<McpConnection>((resolve) => {
+            resolveLateConnect = resolve;
+          });
+        }
+        return connection(tool);
+      },
+    };
+
+    const manager = new McpManager([
+      { name: "healthy", command: "healthy-server" },
+      { name: "bad-discovery", command: "bad-discovery-server" },
+      { name: "late", command: "late-server", startupTimeoutMs: 5 },
+    ], { connector });
+
+    const statuses = await manager.connectAll();
+
+    expect(statuses).toEqual([
+      { name: "healthy", status: "connected", toolCount: 1 },
+      { name: "bad-discovery", status: "failed", toolCount: 0, error: "listTools crashed" },
+      expect.objectContaining({ name: "late", status: "failed", toolCount: 0 }),
+    ]);
+    expect(failedDiscoveryClosed).toBe(true);
+
+    resolveLateConnect?.({
+      listTools: async () => [tool],
+      callTool: async () => ({ content: [] }),
+      close: async () => {
+        lateConnectClosed = true;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lateConnectClosed).toBe(true);
+  });
+
+  it("preserves isError in tool details and clears cached statuses on close", async () => {
+    let closedCount = 0;
+    const connector: McpConnector = {
+      connect: async () => ({
+        listTools: async () => [tool],
+        callTool: async () => ({
+          content: [{ type: "text", text: "permission denied" }],
+          isError: true,
+        }),
+        close: async () => {
+          closedCount += 1;
+        },
+      }),
+    };
+    const manager = new McpManager([{ name: "guard", command: "guard-server" }], { connector });
+    await manager.connectAll();
+
+    const result = await manager.tools()[0]?.execute("call-err", {}, new AbortController().signal);
+    expect(result?.details).toEqual({ server: "guard", tool: "echo", isError: true });
+
+    await manager.close();
+    expect(closedCount).toBe(1);
+    expect(manager.tools()).toEqual([]);
+    expect(manager.getStatuses()).toEqual([]);
+  });
 });
