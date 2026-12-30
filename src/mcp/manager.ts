@@ -88,6 +88,7 @@ export class McpManager {
   async close(): Promise<void> {
     const connections = [...this.active.values()].map((entry) => entry.connection.close().catch(() => undefined));
     this.active.clear();
+    this.statuses = [];
     await Promise.all(connections);
   }
 
@@ -143,14 +144,14 @@ export class McpManager {
       label: `${serverName}: ${definition.name}`,
       description: definition.description ?? `MCP tool ${definition.name}`,
       parameters,
-      async execute(_toolCallId, params, signal): Promise<AgentToolResult<{ server: string; tool: string }>> {
+      async execute(_toolCallId, params, signal): Promise<AgentToolResult<{ server: string; tool: string; isError: boolean }>> {
         const result = await connection.callTool(definition.name, params as Record<string, unknown>, signal);
         const content = result.content
           .map(toAgentContent)
           .filter((item): item is { type: "text"; text: string } | { type: "image"; data: string; mimeType: string } => item !== undefined);
         return {
           content: content.length > 0 ? content : [{ type: "text", text: JSON.stringify(result) }],
-          details: { server: serverName, tool: definition.name },
+          details: { server: serverName, tool: definition.name, isError: result.isError === true },
         };
       },
     };
