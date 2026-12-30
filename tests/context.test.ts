@@ -33,4 +33,47 @@ describe("ContextManager", () => {
     expect(snapshot.estimatedTokens).toBeLessThanOrEqual(25);
     expect(snapshot.messages.some((message) => message.content.includes("compacted"))).toBe(true);
   });
+
+  it("validates maxTokens and charsPerToken options", () => {
+    expect(() => new ContextManager({ maxTokens: 0 })).toThrow("maxTokens");
+    expect(() => new ContextManager({ maxTokens: 1.5 })).toThrow("maxTokens");
+    expect(() => new ContextManager({ maxTokens: 10, charsPerToken: 0 })).toThrow("charsPerToken");
+    expect(() => new ContextManager({ maxTokens: 10, charsPerToken: -2 })).toThrow("charsPerToken");
+    expect(() => new ContextManager({ maxTokens: 10, charsPerToken: Number.NaN })).toThrow("charsPerToken");
+    expect(() => new ContextManager({ maxTokens: 10, charsPerToken: Number.POSITIVE_INFINITY })).toThrow("charsPerToken");
+  });
+
+  it("handles empty input and exact token-budget hits without compacting", () => {
+    const manager = new ContextManager({ maxTokens: 4, charsPerToken: 4 });
+
+    expect(manager.fit([])).toEqual({
+      messages: [],
+      estimatedTokens: 0,
+      compacted: false,
+    });
+
+    const exact: ContextMessage[] = [
+      { role: "user", content: "12345678" },
+      { role: "assistant", content: "abcdefgh" },
+    ];
+    expect(manager.fit(exact)).toEqual({
+      messages: exact,
+      estimatedTokens: 4,
+      compacted: false,
+    });
+  });
+
+  it("enforces maxTokens cap even when system plus compaction marker would exceed a tight budget", () => {
+    const manager = new ContextManager({ maxTokens: 10, charsPerToken: 4 });
+    const snapshot = manager.fit([
+      { role: "system", content: "System rules" },
+      { role: "tool", content: "x".repeat(200) },
+    ]);
+
+    expect(snapshot.compacted).toBe(true);
+    expect(snapshot.estimatedTokens).toBeLessThanOrEqual(10);
+    expect(snapshot.messages[0]).toEqual({ role: "system", content: "System rules" });
+    expect(snapshot.messages.at(-1)?.role).toBe("tool");
+    expect(snapshot.messages.at(-1)?.content.length).toBe(28);
+  });
 });
