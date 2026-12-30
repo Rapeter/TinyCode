@@ -27,8 +27,12 @@ export class ContextManager {
     if (!Number.isInteger(options.maxTokens) || options.maxTokens < 1) {
       throw new Error("maxTokens must be a positive integer");
     }
+    const charsPerToken = options.charsPerToken ?? 4;
+    if (!Number.isFinite(charsPerToken) || charsPerToken <= 0) {
+      throw new Error("charsPerToken must be a positive finite number");
+    }
     this.maxTokens = options.maxTokens;
-    this.charsPerToken = options.charsPerToken ?? 4;
+    this.charsPerToken = charsPerToken;
   }
 
   estimateTokens(value: string | ContextMessage): number {
@@ -51,9 +55,24 @@ export class ContextManager {
       content: "Earlier context was compacted to stay within the token budget.",
     };
     const system = original[0]?.role === "system" ? original[0] : undefined;
-    const retained: ContextMessage[] = [];
-    let used = this.totalTokens(system === undefined ? [marker] : [system, marker]);
+    const prefix: ContextMessage[] = [];
+    let used = 0;
 
+    if (system !== undefined) {
+      const fittedSystem = this.truncateMessage(system, this.maxTokens);
+      if (fittedSystem !== undefined) {
+        prefix.push(fittedSystem);
+        used += this.estimateTokens(fittedSystem);
+      }
+    }
+
+    const markerTokens = this.estimateTokens(marker);
+    if (used + markerTokens <= this.maxTokens) {
+      prefix.push(marker);
+      used += markerTokens;
+    }
+
+    const retained: ContextMessage[] = [];
     for (let index = original.length - 1; index >= 0; index -= 1) {
       const message = original[index];
       if (message === undefined || message === system) {
@@ -63,12 +82,10 @@ export class ContextManager {
       if (remaining <= 0) {
         break;
       }
-      const maxChars = remaining * this.charsPerToken;
-      const content = message.content.slice(0, maxChars);
-      if (content.length === 0) {
+      const candidate = this.truncateMessage(message, remaining);
+      if (candidate === undefined) {
         continue;
       }
-      const candidate = { role: message.role, content };
       const candidateTokens = this.estimateTokens(candidate);
       if (candidateTokens > remaining) {
         break;
@@ -77,14 +94,24 @@ export class ContextManager {
       used += candidateTokens;
     }
 
-    const compactedMessages = system === undefined
-      ? [marker, ...retained]
-      : [system, marker, ...retained];
+    const compactedMessages = [...prefix, ...retained];
     return {
       messages: compactedMessages,
       estimatedTokens: this.totalTokens(compactedMessages),
       compacted: true,
     };
+  }
+
+  private truncateMessage(message: ContextMessage, tokenBudget: number): ContextMessage | undefined {
+    if (tokenBudget <= 0 || message.content.length === 0) {
+      return undefined;
+    }
+    const maxChars = Math.floor(tokenBudget * this.charsPerToken);
+    if (maxChars <= 0) {
+      return undefined;
+    }
+    const content = message.content.slice(0, maxChars);
+    return content.length === 0 ? undefined : { role: message.role, content };
   }
 
   private totalTokens(messages: readonly ContextMessage[]): number {
